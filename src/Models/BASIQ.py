@@ -12,15 +12,33 @@ Base : récupère un modèle de clustering, l'optimise, et affiche les meilleurs
     b.show_best()                                # résumé + graphique détaillé du meilleur modèle
     b.fit(n_clusters=5)                          # un essai à la main
 
-Modèles disponibles : "kmeans", "hdbscan", "bernoulli" (chacun dans son fichier : Model_*.py).
-Pour en ajouter un : créer un fichier avec une classe qui hérite de ClusterModel (voir plus bas),
-puis l'ajouter au dictionnaire MODELS.
+Structure inspirée du fichier supervisé (Model / elasticnet_model / lgbm_model) :
+  - un modèle = un petit module (`*_model.py`) qui décrit ses métadonnées et sa fonction fit ;
+  - `MODELS : nom -> module`, chargés une seule fois en tête de fichier ;
+  - la classe `Base` ne connaît que le contrat du module, jamais son implémentation.
+
+Contrat d'un module de modèle (ex. `kmeans_model.py`) :
+    LABEL         nom affiché ("K-Means")
+    DEFAULT_HPARAMS  hyperparamètres par défaut (dict)
+    GRID          grille explorée par optimize() ({hyperparamètre: [valeurs]});
+                  peut contenir du prétraitement (ex. "pca_components": [None, 10])
+    MAIN_HP       hyperparamètre mis en abscisse des graphiques d'optimisation
+    CRITERION     critère de choix : silhouette | silhouette_coverage | calinski_harabasz |
+                  davies_bouldin | bic | aic
+    SOFT          True si le modèle donne une confiance d'appartenance
+    BINARY        True si le modèle exige des données 0/1 (Base les prépare tout seul)
+    fit(Z, params, rs) -> (labels, probabilités ou None, extra, métrique de distance)
+                  labels : un entier par patient, -1 = bruit
+                  extra  : dict libre ; "bic" / "aic" sont repris dans les métriques
+    valid(params) -> bool   (optionnel) écarte les combinaisons incohérentes
+
+Pour ajouter un modèle : créer `mon_modele_model.py` qui respecte ce contrat,
+puis l'ajouter au dictionnaire MODELS ci-dessous.
 
 Résultats :  b.results[puce], b.opt_results[puce], b.best_params[puce], b.summary_table (après run()).
 """
 from __future__ import annotations
 
-import importlib
 import itertools
 import textwrap
 from dataclasses import dataclass, field
@@ -34,14 +52,25 @@ from sklearn.metrics import (adjusted_rand_score, calinski_harabasz_score,
                              davies_bouldin_score, silhouette_score)
 from sklearn.preprocessing import StandardScaler
 
-from Data_Process import  Vulcain
+from Data_Process import Vulcain
 
 
 sns.set_theme(style="whitegrid", context="notebook")
 
 DEFAULT_KEY = "ISAC_V2"
 
-# prétraitement (acceptés dans Base(...), dans fit(...), et dans param_grid / fixed de optimize)
+
+import kmeans
+import hdbscan_model
+import bernoulli
+
+
+MODELS = dict(
+    kmeans=kmeans,
+    hdbscan=hdbscan_model,
+    bernoulli=bernoulli,
+)
+# prétraitement (acceptés dans Base(...), dans fit(...), et dans GRID / fixed de optimize)
 PREP_DEFAULTS = dict(representation="log", positivity_threshold=0.3, nan_strategy="zero",
                      scale=False, pca_components=None)
 
@@ -69,67 +98,12 @@ METRIC_INFO = {
                         "Un cluster de moins de ~2 % des patients est fragile : à confirmer par la stabilité."),
 }
 
-
-# =========================================================================== #
-# 1. Interface d'un modèle
-# =========================================================================== #
-class ClusterModel:
-    """
-    Un modèle = un petit fichier qui décrit :
-      name, label        identifiant et nom affiché
-      defaults           hyperparamètres par défaut (dict)
-      grid               grille explorée par optimize() (dict {hyperparamètre: [valeurs]}).
-                         Peut contenir des paramètres de prétraitement (ex. "pca_components": [None, 10]).
-      main_hp            hyperparamètre mis en abscisse des graphiques d'optimisation
-      criterion          critère de choix : silhouette | silhouette_coverage | calinski_harabasz |
-                         davies_bouldin | bic | aic
-      soft               True si le modèle donne une confiance d'appartenance
-      binary             True si le modèle exige des données 0/1 (Base les prépare alors tout seul)
-      fit(Z, params, rs) -> (labels, probabilités ou None, extra, métrique de distance)
-                         labels : un entier par patient, -1 = bruit
-                         extra  : dict libre ; "bic" / "aic" sont repris dans les métriques
-    """
-    name = "base"
-    label = "Modèle"
-    defaults: dict = {}
-    grid: dict = {}
-    main_hp = "n_clusters"
-    criterion = "silhouette"
-    soft = False
-    binary = False
-
-    def fit(self, Z, params, rs):
-        raise NotImplementedError
-
-    def valid(self, params) -> bool:
-        """Écarte les combinaisons incohérentes de la grille (ex. ward + distance non euclidienne)."""
-        return True
-
-
-# nom -> (fichier, classe) ; chargés à la demande pour éviter les imports circulaires
-MODELS = {
-    "kmeans": ("Model_KMeans", "KMeansModel"),
-    "hdbscan": ("Model_HDBSCAN", "HDBSCANModel"),
-    "bernoulli": ("Model_Bernoulli", "BernoulliModel"),
-}
-
-
-def load_model(model) -> ClusterModel:
-    """Accepte un nom ("kmeans"), une classe ou une instance de ClusterModel."""
-    if isinstance(model, ClusterModel):
-        return model
-    if isinstance(model, type) and issubclass(model, ClusterModel):
-        return model()
-    if isinstance(model, str):
-        if model.lower() not in MODELS:
-            raise ValueError(f"Modèle inconnu '{model}'. Disponibles : {list(MODELS)}")
-        module, cls = MODELS[model.lower()]
-        return getattr(importlib.import_module(module), cls)()
-    raise TypeError("model doit être un nom, une classe ou une instance de ClusterModel")
+METRIC_COLS = ("pct_bruit", "min_cluster_pct", "silhouette", "inertia",
+               "davies_bouldin", "calinski_harabasz", "bic", "aic")
 
 
 # =========================================================================== #
-# 2. Structures et utilitaires
+# 1. Structures et utilitaires
 # =========================================================================== #
 @dataclass
 class Prepared:
@@ -239,7 +213,7 @@ def _criterion_value(m: dict, crit: str) -> float:
 
 
 # =========================================================================== #
-# 3. La classe Base
+# 2. La classe Base
 # =========================================================================== #
 class Base:
     # colonnes qui ne sont pas des mesures d'IgE : exclues du clustering
@@ -249,7 +223,7 @@ class Base:
     def __init__(self, model="kmeans", key: str | None = None, exclude: list | None = None,
                  columns: list | None = None, families: dict | None = None, **prep):
         """
-        model    : "kmeans" | "hdbscan" | "bernoulli", ou une classe / instance de ClusterModel
+        model    : "kmeans" | "hdbscan" | "bernoulli" (clé de MODELS), ou un module respectant le contrat
         key      : puce par défaut (sinon DEFAULT_KEY)
         exclude  : colonnes à retirer (ex. extraits ALEX : Dau_c, Cyn_d...)
         columns  : liste blanche de colonnes (prioritaire sur exclude)
@@ -259,8 +233,13 @@ class Base:
         unknown = set(prep) - set(PREP_DEFAULTS)
         if unknown:
             raise ValueError(f"Options inconnues : {sorted(unknown)}. Prétraitement valide : {sorted(PREP_DEFAULTS)}")
-        self.model = load_model(model)
-        self.dfs = Data_Process.Vulcain().chip_dict
+        self.module = MODELS.get(model, model) if isinstance(model, str) else model
+        for attr in ("LABEL", "DEFAULT_HPARAMS", "GRID", "fit"):
+            if not hasattr(self.module, attr):
+                raise TypeError(f"Module de modèle invalide : '{attr}' manquant. "
+                                f"Modèles disponibles : {list(MODELS)}")
+        self.name = getattr(self.module, "NAME", getattr(self.module, "__name__", "modele"))
+        self.dfs = Vulcain().chip_dict
         self.KEY = key or DEFAULT_KEY
         self.exclude, self.columns, self.families = exclude, columns, families
         self.prep = {**PREP_DEFAULTS, **prep}
@@ -287,14 +266,14 @@ class Base:
 
     def _split(self, params: dict):
         """Sépare les paramètres du modèle et ceux du prétraitement, avec les valeurs par défaut."""
-        unknown = set(params) - set(self.model.defaults) - set(PREP_DEFAULTS)
+        unknown = set(params) - set(self.module.DEFAULT_HPARAMS) - set(PREP_DEFAULTS)
         if unknown:
-            raise ValueError(f"Paramètres inconnus pour '{self.model.name}' : {sorted(unknown)}\n"
-                             f"  du modèle : {sorted(self.model.defaults)}\n"
+            raise ValueError(f"Paramètres inconnus pour '{self.name}' : {sorted(unknown)}\n"
+                             f"  du modèle : {sorted(self.module.DEFAULT_HPARAMS)}\n"
                              f"  de prétraitement : {sorted(PREP_DEFAULTS)}")
-        p = {**self.model.defaults, **{k: v for k, v in params.items() if k in self.model.defaults}}
+        p = {**self.module.DEFAULT_HPARAMS, **{k: v for k, v in params.items() if k in self.module.DEFAULT_HPARAMS}}
         prep = {**self.prep, **{k: v for k, v in params.items() if k in PREP_DEFAULTS}}
-        if self.model.binary:                                   # le modèle impose des données 0/1
+        if self.module.BINARY:                                  # le modèle impose des données 0/1
             prep.update(representation="binary", scale=False, pca_components=None)
         return p, prep
 
@@ -359,7 +338,7 @@ class Base:
         return res
 
     def _build_result(self, key, prep, p, prep_kw, rs, n_top) -> ClusterResult:
-        labels, proba, extra, dm = self.model.fit(prep.Z, p, rs)
+        labels, proba, extra, dm = self.module.fit(prep.Z, p, rs)
         labels = _relabel(labels)
         metrics = _metrics(prep.Z, labels, dm, extra)
         Z = prep.Z
@@ -369,10 +348,10 @@ class Base:
         else:
             X2d, var2d = Z[:, :2], (np.nan, np.nan)
         res = ClusterResult(
-            key=key, model=self.model.name, label=self.model.label,
+            key=key, model=self.name, label=self.module.LABEL,
             labels=pd.Series(labels, index=prep.index, name="cluster"),
             probabilities=pd.Series(proba if proba is not None else np.nan, index=prep.index, name="proba"),
-            soft=self.model.soft, summary=None, profile=None, zprofile=None, global_prevalence=None,
+            soft=self.module.SOFT, summary=None, profile=None, zprofile=None, global_prevalence=None,
             npos=prep.B.sum(axis=1), top_features=None, metrics=metrics, params=p, prep_params=prep_kw,
             features=prep.features, extra=extra, Z=Z, X2d=X2d, var2d=var2d)
         self._summarize(res, prep, n_top)
@@ -434,9 +413,9 @@ class Base:
     def optimize(
         self,
         key: str | None = None,
-        param_grid: dict | None = None,      # remplace la grille du modèle ; peut inclure du prétraitement
+        param_grid: dict | None = None,      # remplace la grille du module ; peut inclure du prétraitement
         n_iter: int | None = None,           # None = grille complète ; sinon n combinaisons tirées au hasard
-        criterion: str | None = None,        # défaut : celui du modèle
+        criterion: str | None = None,        # défaut : celui du module
         max_noise: float = 1.0,
         min_clusters: int = 2,
         max_clusters: int = 15,
@@ -450,25 +429,26 @@ class Base:
     ) -> tuple[pd.DataFrame, dict]:
         """
         Teste une grille et affiche, pour chaque combinaison : nb de clusters, % de bruit, silhouette, inertie,
-        Davies-Bouldin, Calinski-Harabasz, BIC/AIC (si le modèle en a), taille du plus petit cluster.
+        Davies-Bouldin, Calinski-Harabasz, BIC/AIC (si le module en a), taille du plus petit cluster.
         Résultats : self.opt_results[key] (tableau trié) et self.best_params[key].
         """
-        key, mdl = key or self.KEY, self.model
-        criterion = criterion or mdl.criterion
+        key, module = key or self.KEY, self.module
+        criterion = criterion or module.CRITERION
         if criterion not in CRITERIA:
             raise ValueError(f"criterion ∈ {list(CRITERIA)}")
         if criterion == "inertia":
             print("Attention : l'inertie baisse mécaniquement avec k, elle choisira toujours le plus grand k.")
-        grid, fixed = param_grid or mdl.grid, fixed or {}
+        grid, fixed = param_grid or module.GRID, fixed or {}
         keys = list(grid)
 
+        valid = getattr(module, "valid", lambda params: True)
         combos = [dict(zip(keys, c)) for c in itertools.product(*grid.values())]
-        combos = [c for c in combos if mdl.valid({**mdl.defaults, **fixed, **c})]
+        combos = [c for c in combos if valid({**module.DEFAULT_HPARAMS, **fixed, **c})]
         if n_iter is not None and n_iter < len(combos):
             rng = np.random.default_rng(random_state)
             combos = [combos[i] for i in rng.choice(len(combos), n_iter, replace=False)]
         if verbose:
-            print(f"[{key}] {mdl.label} : {len(combos)} combinaisons, critère = {criterion}")
+            print(f"[{key}] {module.LABEL} : {len(combos)} combinaisons, critère = {criterion}")
 
         rows = []
         for i, c in enumerate(combos, 1):
@@ -476,7 +456,7 @@ class Base:
             try:
                 p, prep_kw = self._split(full)
                 prep = self._prepared(key, prep_kw)
-                labels, _, extra, dm = mdl.fit(prep.Z, p, random_state)
+                labels, _, extra, dm = module.fit(prep.Z, p, random_state)
                 m = _metrics(prep.Z, _relabel(labels), dm, extra)
                 crit = _criterion_value(m, criterion)
                 ok = (min_clusters <= m["n_clusters"] <= max_clusters
@@ -484,8 +464,7 @@ class Base:
                       and (pd.isna(m["min_cluster_pct"]) or m["min_cluster_pct"] >= min_cluster_pct)
                       and not np.isnan(crit))
                 rows.append({**c, "k": m["n_clusters"],
-                             **{k: m[k] for k in ("pct_bruit", "min_cluster_pct", "silhouette", "inertia",
-                                                  "davies_bouldin", "calinski_harabasz", "bic", "aic")},
+                             **{k: m[k] for k in METRIC_COLS},
                              "critere": CRITERIA[criterion] * crit if not np.isnan(crit) else np.nan,
                              "score": crit if ok else np.nan, "valide": ok, "_params": full})
             except Exception as e:
@@ -497,11 +476,10 @@ class Base:
                    .reset_index(drop=True))
         self.opt_results[key] = results                       # sauvegardé AVANT toute erreur, pour inspection
         varied = [k for k in keys if len(set(map(str, grid[k]))) > 1]
-        main = mdl.main_hp if mdl.main_hp in varied else (varied[0] if varied else keys[0])
+        main = module.MAIN_HP if module.MAIN_HP in varied else (varied[0] if varied else keys[0])
         self.opt_meta[key] = dict(criterion=criterion, main_hp=main, grid_keys=keys)
 
-        shown = keys + [c for c in ("k", "pct_bruit", "min_cluster_pct", "silhouette", "inertia", "davies_bouldin",
-                                    "calinski_harabasz", "bic", "aic") if c in results]
+        shown = keys + [c for c in METRIC_COLS if c in results]
         if not results["valide"].any():
             print(f"[{key}] Aucune combinaison ne respecte les contraintes. Essais les moins bruités :")
             print(results.sort_values("pct_bruit").head(5)[shown].to_string())
@@ -539,7 +517,7 @@ class Base:
             for _ in range(2):
                 idx = rng.choice(n, size, replace=False)
                 lab = np.full(n, -2)
-                lab[idx] = _relabel(self.model.fit(Z[idx], params, rs + r)[0])
+                lab[idx] = _relabel(self.module.fit(Z[idx], params, rs + r)[0])
                 L.append(lab)
             mask = (L[0] >= 0) & (L[1] >= 0)
             if mask.sum() > 10 and len(set(L[0][mask])) > 1 and len(set(L[1][mask])) > 1:
@@ -574,7 +552,7 @@ class Base:
         d, meta = self.opt_results[key].copy(), self.opt_meta[key]
         xhp = meta["main_hp"]
         d["_x"] = pd.to_numeric(d[xhp], errors="coerce")
-        third = "bic" if d["bic"].notna().any() else ("pct_bruit" if self.model.name == "hdbscan"
+        third = "bic" if d["bic"].notna().any() else ("pct_bruit" if self.name == "hdbscan"
                                                      else "min_cluster_pct")
         mets = ["silhouette", "inertia", "davies_bouldin", "calinski_harabasz", third]
 
@@ -614,7 +592,7 @@ class Base:
                 transform=ax.transAxes)
         _title(ax, "Les 5 meilleurs essais", "Classés selon le critère de choix. Regarde aussi la taille du "
                "plus petit cluster (min) et, si calculée, la stabilité.", width=75)
-        fig.suptitle(f"{key} — optimisation {self.model.label} (hyperparamètre principal : {xhp})",
+        fig.suptitle(f"{key} — optimisation {self.module.LABEL} (hyperparamètre principal : {xhp})",
                      fontweight="bold", fontsize=14)
         if show:
             plt.show()
@@ -644,17 +622,17 @@ class Base:
         """
         rows = []
         for key in (keys or list(self.dfs)):
-            print("=" * 100, f"\n{key} — {self.model.label}\n" + "=" * 100)
+            print("=" * 100, f"\n{key} — {self.module.LABEL}\n" + "=" * 100)
             try:
                 self.optimize(key, stability_top=stability_top, **optimize_kwargs)
                 res = self.show_best(key)
             except Exception as e:
                 print(f"[{key}] échec : {str(e)[:150]}")
-                rows.append({"puce": key, "modèle": self.model.label, "erreur": str(e)[:80]})
+                rows.append({"puce": key, "modèle": self.module.LABEL, "erreur": str(e)[:80]})
                 continue
             m, best = res.metrics, self.best_params[key]
             top = self.opt_results[key].iloc[0]
-            rows.append({"puce": key, "modèle": self.model.label, "hyperparamètres": str(best),
+            rows.append({"puce": key, "modèle": self.module.LABEL, "hyperparamètres": str(best),
                          "k": m["n_clusters"], "% bruit": m["pct_bruit"], "plus petit cluster %": m["min_cluster_pct"],
                          "silhouette": m["silhouette"], "inertie": round(m["inertia"], 1),
                          "Davies-Bouldin": m["davies_bouldin"], "Calinski-Harabasz": m["calinski_harabasz"],
@@ -781,4 +759,3 @@ class Base:
                      + (f", {mt['pct_bruit']} % de bruit" if has_noise else ""), fontweight="bold", fontsize=14)
         if show:
             plt.show()
-        return fig

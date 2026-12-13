@@ -13,7 +13,13 @@ Si une classe se vide pendant l'EM, le nombre de clusters obtenu (k) est inféri
 """
 import numpy as np
 
-from BASIQ import ClusterModel
+LABEL = "Bernoulli (LCA)"
+DEFAULT_HPARAMS = {"n_clusters": 4, "n_init": 5, "max_iter": 200, "smoothing": 1.0}
+GRID = {"n_clusters": list(range(2, 21))}
+MAIN_HP = "n_clusters"
+CRITERION = "bic"
+SOFT = True
+BINARY = True
 
 
 def _estep(B, theta, pi):
@@ -23,41 +29,31 @@ def _estep(B, theta, pi):
     return np.exp(logp - lse), float(lse.sum())
 
 
-class BernoulliModel(ClusterModel):
-    name = "bernoulli"
-    label = "Bernoulli (LCA)"
-    defaults = {"n_clusters": 4, "n_init": 5, "max_iter": 200, "smoothing": 1.0}
-    grid = {"n_clusters": list(range(2, 11))}
-    main_hp = "n_clusters"
-    criterion = "bic"
-    soft = True
-    binary = True
-
-    def fit(self, Z, params, rs):
-        """EM avec plusieurs initialisations ; on garde la meilleure vraisemblance."""
-        B = (Z > 0.5).astype(float)
-        n, d = B.shape
-        k, a = params["n_clusters"], params["smoothing"]
-        rng = np.random.default_rng(rs)
-        best = None
-        for _ in range(params["n_init"]):
-            theta = np.clip(0.25 + 0.5 * B[rng.choice(n, k, replace=False)], 1e-3, 1 - 1e-3)
-            pi = np.full(k, 1 / k)
-            ll_old = -np.inf
-            for _ in range(params["max_iter"]):
-                resp, ll = _estep(B, theta, pi)
-                Nk = resp.sum(0)
-                pi = np.clip(Nk / n, 1e-6, None)
-                pi /= pi.sum()
-                theta = np.clip((resp.T @ B + a) / (Nk[:, None] + 2 * a), 1e-3, 1 - 1e-3)
-                if abs(ll - ll_old) < 1e-7 * abs(ll):
-                    break
-                ll_old = ll
+def fit(Z, params, rs):
+    """EM avec plusieurs initialisations ; on garde la meilleure vraisemblance."""
+    B = (Z > 0.5).astype(float)
+    n, d = B.shape
+    k, a = params["n_clusters"], params["smoothing"]
+    rng = np.random.default_rng(rs)
+    best = None
+    for _ in range(params["n_init"]):
+        theta = np.clip(0.25 + 0.5 * B[rng.choice(n, k, replace=False)], 1e-3, 1 - 1e-3)
+        pi = np.full(k, 1 / k)
+        ll_old = -np.inf
+        for _ in range(params["max_iter"]):
             resp, ll = _estep(B, theta, pi)
-            if best is None or ll > best[0]:
-                best = (ll, theta, pi, resp)
-        ll, theta, pi, resp = best
-        n_par = k * d + k - 1
-        extra = {"theta": theta, "pi": pi, "loglik": ll,
-                 "bic": -2 * ll + n_par * np.log(n), "aic": -2 * ll + 2 * n_par}
-        return resp.argmax(1), resp.max(1), extra, "euclidean"
+            Nk = resp.sum(0)
+            pi = np.clip(Nk / n, 1e-6, None)
+            pi /= pi.sum()
+            theta = np.clip((resp.T @ B + a) / (Nk[:, None] + 2 * a), 1e-3, 1 - 1e-3)
+            if abs(ll - ll_old) < 1e-7 * abs(ll):
+                break
+            ll_old = ll
+        resp, ll = _estep(B, theta, pi)
+        if best is None or ll > best[0]:
+            best = (ll, theta, pi, resp)
+    ll, theta, pi, resp = best
+    n_par = k * d + k - 1
+    extra = {"theta": theta, "pi": pi, "loglik": ll,
+             "bic": -2 * ll + n_par * np.log(n), "aic": -2 * ll + 2 * n_par}
+    return resp.argmax(1), resp.max(1), extra, "euclidean"

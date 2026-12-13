@@ -69,12 +69,13 @@ def doublons(familles=FAMILLES):
 
 from BASIQ import Base
 
-Base("kmeans").run()                       # optimise + affiche le meilleur résultat sur TOUTES les puces
-Base("hdbscan", key="ALEX").run()          # une seule puce
-Base("bernoulli", families=FAMILLES).run() # sur des familles de molécules
-
-# pas à pas
-b = Base("kmeans", key="ISAC_V2")
-b.optimize()      # tableau + 6 graphiques d'évolution (silhouette, inertie, Davies-Bouldin, Calinski-Harabasz...)
-b.show_best()     # résumé texte + graphique détaillé du meilleur modèle
-b.fit(n_clusters=5)   # un essai à la main
+# Base("hdbscan").run()                       # optimise + affiche le meilleur résultat sur TOUTES les puces
+print("B")
+# Base("hdbscan", key="ALEX").run()          # une seule puce
+# Base("bernoulli", families=FAMILLES).run() # sur des familles de molécules
+#
+# # pas à pas
+# b = Base("kmeans", key="ISAC_V2")
+# b.optimize()      # tableau + 6 graphiques d'évolution (silhouette, inertie, Davies-Bouldin, Calinski-Harabasz...)
+# b.show_best()     # résumé texte + graphique détaillé du meilleur modèle
+# b.fit(n_clusters=5)   # un essai à la main
