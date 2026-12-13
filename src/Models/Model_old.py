@@ -476,19 +476,4 @@ class Neptune:
         return self.model_test(key=key, **{**self.best_params[key], **kwargs})
 
 
-# if __name__ == "__main__":
-#     n = Neptune()
-#
-#     # 1) un run à la main
-#     n.model_test(min_cluster_size=30, min_samples=10)
-#     n.print_summary()
-#
-#     # 2) optimisation, puis run final
-#     results, best = n.optimize(n_iter=40)
-#     print(results.head(10))
-#     n.plot_optimization()
-#     n.fit_best()
-#     n.print_summary()
-#
-#     # 3) une autre puce
-#     # n.model_test(key="ISAC_V1", min_cluster_size=20)
+

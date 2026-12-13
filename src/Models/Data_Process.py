@@ -20,14 +20,14 @@ Pour chaque chips :
 - Faire gaffe aux 9 dans l’âge et “Blood_Month_sample”
 
 """
-PATH = r"data.csv"
+PATH = r"../data.csv"
 TTINT = ["Treatment_of_athsma", "Age_of_onsets", "Treatment_of_atopic_dematitis"]
 
 
 class Vulcain:
     def __init__(self):
         self.df = pd.read_csv(
-            "data.csv",
+            "../data.csv",
             sep=";",
             encoding="utf-8-sig",  # -sig supprime le BOM proprement
             decimal=",",
