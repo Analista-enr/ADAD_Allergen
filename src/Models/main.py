@@ -69,9 +69,9 @@ def doublons(familles=FAMILLES):
 
 from BASIQ import Base
 
-# Base("nfm").run()                       # optimise + affiche le meilleur résultat sur TOUTES les puces
+Base("nfm").run()                       # optimise + affiche le meilleur résultat sur TOUTES les puces
 # Base("hdbscan", key="ALEX").run()          # une seule puce
-Base("nfm", families=FAMILLES).run() # sur des familles de molécules
+#Base("nfm", families=FAMILLES).run() # sur des familles de molécules
 #
 # # pas à pas
 # b = Base("kmeans", key="ISAC_V2")

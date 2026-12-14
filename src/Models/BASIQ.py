@@ -547,9 +547,11 @@ class Base:
 
     def plot_optimization(self, key: str | None = None, show: bool = True):
         """
-        Une courbe par métrique, chacune avec son explication. Points = essais ; trait noir = essai gagnant
-        (selon le critère de choix) pour chaque valeur de l'hyperparamètre principal ; tirets rouges = choix retenu.
+        Affiche chaque métrique d'optimisation dans un onglet séparé (Tkinter Notebook)
+        ainsi qu'un onglet récapitulatif des 5 meilleurs essais.
         """
+        from matplotlib.figure import Figure
+
         key = key or self.KEY
         d, meta = self.opt_results[key].copy(), self.opt_meta[key]
         xhp = meta["main_hp"]
@@ -558,47 +560,97 @@ class Base:
                                                      else "min_cluster_pct")
         mets = ["silhouette", "inertia", "davies_bouldin", "calinski_harabasz", third]
 
-        fig = plt.figure(figsize=(20, 9.5), layout="constrained")
-        gs = fig.add_gridspec(2, 3)
-        for i, mname in enumerate(mets):
-            ax = fig.add_subplot(gs[i // 3, i % 3])
+        figs: list[tuple[str, Figure]] = []
+        suptitle = f"{key} — optimisation {self.module.LABEL} (hyperparamètre : {xhp})"
+
+        # 1. Un onglet par métrique
+        for i, mname in enumerate(mets, 1):
+            fig = Figure(figsize=(11, 6), layout="constrained")
+            ax = fig.add_subplot(111)
             title, sense, sub = METRIC_INFO[mname]
             s = d[d[mname].notna() & d["_x"].notna()]
+
             if len(s):
                 bad, ok = s[~s["valide"]], s[s["valide"]]
                 if len(bad):
-                    ax.scatter(bad["_x"], bad[mname], facecolors="none", edgecolors="gray", alpha=.6,
-                               label="hors contraintes")
+                    ax.scatter(bad["_x"], bad[mname], facecolors="none", edgecolors="gray",
+                               s=45, alpha=.65, label="hors contraintes")
                 if len(ok):
-                    ax.scatter(ok["_x"], ok[mname], color="#2b7bba", alpha=.65, label="valide")
+                    ax.scatter(ok["_x"], ok[mname], color="#2b7bba",
+                               s=55, alpha=.75, label="valide")
                 bp = self._best_per_x(d, xhp)
                 bp = bp[bp[mname].notna()]
                 if sense != "info" and len(bp):
-                    ax.plot(bp["_x"], bp[mname], color="k", lw=1.6, marker="o", ms=4)
+                    ax.plot(bp["_x"], bp[mname], color="k", lw=1.8, marker="o", ms=5, label="meilleur par valeur")
                 if not np.isnan(meta.get("best_x", np.nan)):
-                    ax.axvline(meta["best_x"], color="crimson", ls="--", lw=1.2, label="choix retenu")
-                ax.legend(fontsize=8, loc="best")
+                    ax.axvline(meta["best_x"], color="crimson", ls="--", lw=1.5, label="choix retenu")
+                ax.legend(fontsize=9, loc="best", frameon=True)
+
+            ax.grid(True, linestyle=":", alpha=0.5)
             ax.set(xlabel=xhp, ylabel=title)
             _title(ax, title + {"up": "  (plus haut = mieux)", "down": "  (plus bas = mieux)", "info": ""}[sense],
-                   sub, width=75)
+                   sub, width=95)
+            fig.suptitle(suptitle, fontweight="bold", fontsize=12)
+            figs.append((f"{i}. {title}", fig))
 
-        ax = fig.add_subplot(gs[1, 2])
+        # 2. Onglet récapitulatif : les 5 meilleurs essais
+        fig_recap = Figure(figsize=(11, 6), layout="constrained")
+        ax = fig_recap.add_subplot(111)
         ax.axis("off")
-        lines = [f"Critère de choix : {meta['criterion']}", ""]
+        lines = [f"Critère de choix : {meta['criterion']}", "=" * 65, ""]
         for r, (_, row) in enumerate(d[d["valide"]].head(5).iterrows(), 1):
             hp = ", ".join(f"{k}={None if pd.isna(row[k]) else row[k]}" for k in meta["grid_keys"])
-            stab = f" stab={row['stab_ari']:.2f}" if "stab_ari" in row and not pd.isna(row["stab_ari"]) else ""
-            lines += [f"{r}. {hp}", f"   k={int(row['k'])}  sil={row['silhouette']:.2f}  "
-                      f"bruit={row['pct_bruit']:.0f}%  min={row['min_cluster_pct']:.1f}%{stab}"]
-        ax.text(0, 1, "\n".join(lines), va="top", ha="left", fontsize=9.5, family="monospace",
+            stab = f"  |  stab={row['stab_ari']:.2f}" if "stab_ari" in row and not pd.isna(row["stab_ari"]) else ""
+            lines += [
+                f"{r}. {hp}",
+                f"   -> k={int(row['k'])}  |  sil={row['silhouette']:.2f}  |  "
+                f"bruit={row['pct_bruit']:.0f}%  |  min={row['min_cluster_pct']:.1f}%{stab}",
+                ""
+            ]
+        ax.text(0.02, 0.96, "\n".join(lines), va="top", ha="left", fontsize=10.5, family="monospace",
                 transform=ax.transAxes)
-        _title(ax, "Les 5 meilleurs essais", "Classés selon le critère de choix. Regarde aussi la taille du "
-               "plus petit cluster (min) et, si calculée, la stabilité.", width=75)
-        fig.suptitle(f"{key} — optimisation {self.module.LABEL} (hyperparamètre principal : {xhp})",
-                     fontweight="bold", fontsize=14)
+        _title(ax, "Les 5 meilleurs essais", "Classés selon le critère de choix. Vérifiez aussi la taille du "
+               "plus petit cluster (min) et la stabilité.", width=95)
+        fig_recap.suptitle(suptitle, fontweight="bold", fontsize=12)
+        figs.append(("6. Top 5 essais", fig_recap))
+
+        # 3. Affichage dans une fenêtre à onglets
         if show:
-            plt.show()
-        return fig
+            try:
+                import tkinter as tk
+                from tkinter import ttk
+                from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg, NavigationToolbar2Tk
+
+                win = tk.Tk()
+                win.title(suptitle)
+                win.geometry("1150x720")
+
+                nb = ttk.Notebook(win)
+                nb.pack(fill="both", expand=True)
+
+                for tab_title, f in figs:
+                    tab = tk.Frame(nb)
+                    nb.add(tab, text=tab_title)
+                    canvas = FigureCanvasTkAgg(f, master=tab)
+                    toolbar = NavigationToolbar2Tk(canvas, tab, pack_toolbar=False)
+                    toolbar.pack(side="bottom", fill="x")
+                    canvas.get_tk_widget().pack(side="top", fill="both", expand=True)
+                    canvas.draw()
+
+                def on_close():
+                    win.quit()
+                    win.destroy()
+
+                win.protocol("WM_DELETE_WINDOW", on_close)
+                win.mainloop()
+            except tk.TclError:
+                for _, f in figs:
+                    display(f)
+            finally:
+                plt.close("all")
+
+        return [f for _, f in figs]
+
 
     # ------------------------------------------------------------------ #
     # Meilleurs résultats
@@ -644,15 +696,19 @@ class Base:
         print(self.summary_table.drop(columns=["hyperparamètres"], errors="ignore").round(3).to_string())
         return self.summary_table
 
-    # ------------------------------------------------------------------ #
-    # Graphique d'un résultat
+# ------------------------------------------------------------------ #
+    # Graphique d'un résultat : une figure par onglet
     # ------------------------------------------------------------------ #
     def plot_clusters(self, key: str | None = None, res: ClusterResult | None = None, profile: str = "prevalence",
                       max_features: int = 30, figsize=(20, 10), show: bool = True):
         """
-        5 panneaux, chacun avec son mode d'emploi : carte 2D des patients, taille des clusters, scores en clair,
-        profil de chaque cluster (heatmap), nombre de molécules positives par patient.
+        Chaque graphique est affiché dans un onglet séparé (fenêtre Tk avec un
+        ttk.Notebook) : carte 2D des patients, carte 3D interactive (plotly, dans le navigateur),
+        taille des clusters, scores en clair,
+        profil de chaque cluster (heatmap), polysensibilisation, similarité entre
+        clusters, confiance d'appartenance, silhouette par patient.
         profile : "prevalence" (% de patients positifs, plus lisible) ou "zscore" (niveau moyen d'IgE).
+        figsize sert de taille de référence aux figures individuelles.
         """
         res = res or self.results[key or self.KEY]
         names = np.array([_cname(l) for l in res.labels])
@@ -660,12 +716,26 @@ class Base:
         has_noise = (names == "bruit").any()
         pal = _palette(clusters)
         mt = res.metrics
+        order = clusters + (["bruit"] if has_noise else [])
+        order = [c for c in order if (names == c).any()]
 
-        fig = plt.figure(figsize=figsize, layout="constrained")
-        gs = fig.add_gridspec(2, 4, height_ratios=[1, 1.15])
+        # petite fabrique locale : une figure vide + son titre d'onglet
+        W, H = figsize
+        figs: list[tuple[str, "plt.Figure"]] = []
+        pfigs: list[tuple[str, "go.Figure"]] = []          # figures plotly (ouvertes dans le navigateur)
 
-        # 1) carte 2D -------------------------------------------------------
-        ax = fig.add_subplot(gs[0, :2])
+        from matplotlib.figure import Figure
+
+        def new_fig(title: str, w: float | None = None, h: float | None = None) -> Figure:
+            f = Figure(figsize=(w or W * .55, h or H * .55), layout="constrained")
+            figs.append((title, f))
+            return f
+
+        # ------------------------------------------------------------------ #
+        # Onglet 1 : carte 2D des patients
+        # ------------------------------------------------------------------ #
+        fig = new_fig("1. Carte des patients")
+        ax = fig.add_subplot(111)
         if has_noise:
             m = names == "bruit"
             ax.scatter(res.X2d[m, 0], res.X2d[m, 1], c=[pal["bruit"]], s=12, alpha=.45, label=f"bruit (n={m.sum()})")
@@ -684,8 +754,60 @@ class Base:
                width=95)
         ax.legend(frameon=True, fontsize=8, loc="best")
 
-        # 2) tailles --------------------------------------------------------
-        ax = fig.add_subplot(gs[0, 2])
+        # ------------------------------------------------------------------ #
+        # Onglet 1bis : carte 3D interactive (plotly, s'ouvre dans le navigateur)
+        # ------------------------------------------------------------------ #
+        try:
+            import plotly.graph_objects as go
+
+            # projection 3D : on réutilise la 2D + une 3e composante recalculée sur les mêmes données
+            X3 = res.X3d if hasattr(res, "X3d") and res.X3d is not None else None
+            var3 = getattr(res, "var3d", None)
+            if X3 is None:
+                from sklearn.decomposition import PCA
+                pca3 = PCA(n_components=3).fit(res.X)
+                X3 = pca3.transform(res.X)
+                var3 = pca3.explained_variance_ratio_ * 100
+            prob = res.probabilities.to_numpy() if res.soft else np.ones(len(names))
+            pfig = go.Figure()
+            shown = set()
+            for i in range(len(names)):
+                c = names[i]
+                m = (names == c)
+                if c in shown:                     # une trace par cluster, pas un trace par point
+                    continue
+                shown.add(c)
+                pfig.add_trace(go.Scatter3d(
+                    x=X3[m, 0], y=X3[m, 1], z=X3[m, 2],
+                    mode="markers", name=c,
+                    legendgroup=c, showlegend=True,
+                    marker=dict(size=4 + 6 * prob[m], opacity=.45 if c == "bruit" else .85,
+                                color=pal[c], line=dict(width=.5, color="white")),
+                    customdata=np.stack([prob[m], res.npos.to_numpy()[m]], axis=-1),
+                    hovertemplate=("<b>%{fullData.name}</b><br>"
+                                   + "confiance : %{customdata[0]:.2f}<br>"
+                                   + "molécules positives : %{customdata[1]}<br>"
+                                   + "Axe 1 : %{x:.2f} | Axe 2 : %{y:.2f} | Axe 3 : %{z:.2f}<extra></extra>")))
+            v0, v1, v2 = (list(var3) + [float("nan")] * 3)[:3]
+            pfig.update_layout(
+                title=f"Carte des patients en 3D (projection PCA) — {res.key} — {res.label}",
+                width=950, height=750,
+                scene=dict(
+                    xaxis_title="Axe 1" + ("" if pd.isna(v0) else f" ({v0:.0f} %)"),
+                    yaxis_title="Axe 2" + ("" if pd.isna(v1) else f" ({v1:.0f} %)"),
+                    zaxis_title="Axe 3" + ("" if pd.isna(v2) else f" ({v2:.0f} %)")),
+                legend=dict(itemsizing="constant"),
+                margin=dict(l=0, r=0, t=60, b=0))
+            pfig.update_layout(hoverlabel=dict(font_size=12))
+            pfigs.append(("1bis. Carte 3D interactive", pfig))
+        except Exception:
+            pass                                   # plotly absent ou PCA impossible : onglet simplement omis
+
+        # ------------------------------------------------------------------ #
+        # Onglet 2 : taille des clusters
+        # ------------------------------------------------------------------ #
+        fig = new_fig("2. Taille des clusters")
+        ax = fig.add_subplot(111)
         s = res.summary
         sns.barplot(x=s.index, y=s["taille"], hue=s.index, palette=pal, legend=False, ax=ax)
         for i, (t, p) in enumerate(zip(s["taille"], s["pct"])):
@@ -695,8 +817,11 @@ class Base:
             " « bruit » = patients que l'algorithme ne classe pas." if has_noise else " Ici chaque patient est classé."),
                width=38)
 
-        # 3) métriques en clair --------------------------------------------
-        ax = fig.add_subplot(gs[0, 3])
+        # ------------------------------------------------------------------ #
+        # Onglet 3 : métriques en clair
+        # ------------------------------------------------------------------ #
+        fig = new_fig("3. Qualité du découpage")
+        ax = fig.add_subplot(111)
         ax.axis("off")
         lines = [f"Modèle : {res.label}", f"Clusters : {mt['n_clusters']}   |   bruit : {mt['pct_bruit']} %",
                  f"Plus petit cluster : {mt['min_cluster_pct']} %", "",
@@ -709,13 +834,16 @@ class Base:
             lines.append(f"BIC : {mt['bic']:.0f}   AIC : {mt['aic']:.0f}  (bas = mieux)")
         if "stability_ari" in mt:
             lines += ["", f"Stabilité (ARI) : {mt['stability_ari']:.2f}", "   (1 = clusters reproductibles)"]
-        ax.text(0, 1, "\n".join(lines), va="top", ha="left", fontsize=9.5, family="monospace", transform=ax.transAxes)
+        ax.text(0, 1, "\n".join(lines), va="top", ha="left", fontsize=10.5, family="monospace", transform=ax.transAxes)
         _title(ax, "Qualité du découpage",
                "Les scores comparent les groupes entre eux ; ils ne disent pas si les groupes ont un sens médical.",
                width=38)
 
-        # 4) profil des clusters -------------------------------------------
-        ax = fig.add_subplot(gs[1, :3])
+        # ------------------------------------------------------------------ #
+        # Onglet 4 : profil des clusters (heatmap)
+        # ------------------------------------------------------------------ #
+        fig = new_fig("4. Profil des clusters", W * .85, H * .6)
+        ax = fig.add_subplot(111)
         if clusters:
             if profile == "prevalence":
                 P = res.profile.copy()
@@ -747,17 +875,117 @@ class Base:
             ax.axis("off")
             ax.text(.5, .5, "Aucun cluster trouvé (tout est classé en bruit)", ha="center", fontsize=12)
 
-        # 5) nb de molécules positives par patient --------------------------
-        ax = fig.add_subplot(gs[1, 3])
+        # ------------------------------------------------------------------ #
+        # Onglet 5 : polysensibilisation par cluster
+        # ------------------------------------------------------------------ #
+        fig = new_fig("5. Polysensibilisation")
+        ax = fig.add_subplot(111)
         d = pd.DataFrame({"cluster": names, "npos": res.npos.to_numpy()})
-        sns.boxplot(data=d, x="cluster", y="npos", order=clusters + (["bruit"] if has_noise else []), hue="cluster",
+        sns.boxplot(data=d, x="cluster", y="npos", order=order, hue="cluster",
                     palette=pal, legend=False, showfliers=False, ax=ax)
         ax.set(xlabel="", ylabel="Molécules positives par patient")
         _title(ax, "Polysensibilisation par cluster",
                "Nombre de molécules positives par patient (boîte = 50 % centraux, trait = médiane). Distingue les "
                "clusters « non sensibilisés » (~0) des « polysensibilisés » (élevé).", width=38)
 
-        fig.suptitle(f"{res.key} — {res.label} : {mt['n_clusters']} clusters"
-                     + (f", {mt['pct_bruit']} % de bruit" if has_noise else ""), fontweight="bold", fontsize=14)
-        if show:
-            plt.show()
+        # ------------------------------------------------------------------ #
+        # Onglet 6 : similarité entre clusters (ajouté)
+        # ------------------------------------------------------------------ #
+        if len(clusters) >= 2:
+            fig = new_fig("6. Similarité entre clusters")
+            ax = fig.add_subplot(111)
+            C = res.profile.loc[clusters].T.corr()             # corrélation des profils moléculaires
+            sns.heatmap(C, annot=True, fmt=".2f", cmap="vlag", center=0, vmin=-1, vmax=1,
+                        cbar_kws={"label": "corrélation des profils"}, ax=ax)
+            ax.set(xlabel="", ylabel="")
+            _title(ax, "Similarité entre clusters",
+                   "Corrélation entre les profils moléculaires de chaque paire de clusters. Deux clusters très "
+                   "corrélés (+1) se ressemblent et pourraient être fusionnés ; corrélés vers 0 ou négativement, "
+                   "ils décrivent des populations bien distinctes.", width=95)
+
+        # ------------------------------------------------------------------ #
+        # Onglet 7 : confiance d'appartenance (ajouté, si soft clustering)
+        # ------------------------------------------------------------------ #
+        if res.soft:
+            fig = new_fig("7. Confiance d'appartenance")
+            ax = fig.add_subplot(111)
+            p = res.probabilities.to_numpy()
+            sns.histplot(x=p, hue=names, palette=pal, bins=20, multiple="stack", legend=True, ax=ax)
+            ax.set(xlabel="Probabilité d'appartenance au cluster assigné", ylabel="Patients")
+            _title(ax, "Confiance d'appartenance",
+                   "Distribution des probabilités d'appartenance. Beaucoup de barres vers 1 = clusters nets ; "
+                   "un pic autour de 0,5 = beaucoup de patients à cheval entre deux groupes, découpage moins fiable.",
+                   width=95)
+
+        # ------------------------------------------------------------------ #
+        # Onglet 8 : silhouette par patient (ajouté)
+        # ------------------------------------------------------------------ #
+        try:
+            from sklearn.metrics import silhouette_samples
+            lab = np.array(res.labels)
+            valid = lab != -1                                  # le bruit n'entre pas dans le calcul
+            if len(set(lab[valid])) >= 2 and valid.sum() >= 3:
+                fig = new_fig("8. Silhouette par patient")
+                ax = fig.add_subplot(111)
+                sv = silhouette_samples(res.X[valid], lab[valid])
+                y0 = 10
+                nv = names[valid]                              # noms de cluster alignés sur lab[valid]
+                for c in clusters:
+                    sv_c = np.sort(sv[nv == c])[::-1]
+                    ax.barh(np.arange(y0, y0 + len(sv_c)), sv_c, color=pal[c], height=1.0)
+                    ax.text(-.02, y0 + len(sv_c) / 2, f"{c} (n={len(sv_c)})", ha="right", va="center", fontsize=8)
+                    y0 += len(sv_c) + 10
+                ax.axvline(mt["silhouette"], color="red", ls="--", lw=1.5,
+                           label=f"score moyen = {mt['silhouette']}")
+                ax.set(yticks=[], xlabel="Coefficient de silhouette", ylim=(0, y0))
+                ax.legend(loc="lower right", fontsize=8)
+                _title(ax, "Silhouette patient par patient",
+                       "Chaque barre = un patient. Une barre positive : le patient est proche de son cluster ; "
+                       "négative : il est plus proche d'un autre cluster (mal classé). Les amas négatifs montrent "
+                       "où le découpage est le moins net.", width=95)
+        except Exception:
+            pass                                               # onglet simplement omis si non calculable
+
+        # ------------------------------------------------------------------ #
+        # Affichage séquentiel : une fenêtre après l'autre
+        # ------------------------------------------------------------------ #
+        for _, f in figs:
+            f.suptitle(
+                f"{res.key} — {res.label} : {mt['n_clusters']} clusters"
+                + (f", {mt['pct_bruit']} % de bruit" if has_noise else ""),
+                fontweight="bold",
+                fontsize=12,
+            )
+
+        if not show:
+            return
+
+        for _, pf in pfigs:
+            try:
+                pf.show()
+            except Exception:
+                pass
+
+        import tkinter as tk
+        from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg, NavigationToolbar2Tk
+
+        for tab_title, f in figs:
+            win = tk.Tk()
+            win.title(f"{res.key} — {tab_title}")
+            win.geometry("1200x800")
+
+            canvas = FigureCanvasTkAgg(f, master=win)
+            toolbar = NavigationToolbar2Tk(canvas, win, pack_toolbar=False)
+            toolbar.pack(side="bottom", fill="x")
+            canvas.get_tk_widget().pack(side="top", fill="both", expand=True)
+            canvas.draw()
+
+            def on_close(w=win):
+                w.quit()
+                w.destroy()
+
+            win.protocol("WM_DELETE_WINDOW", on_close)
+            win.mainloop()
+
+        plt.close("all")
+
