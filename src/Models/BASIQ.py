@@ -63,12 +63,14 @@ DEFAULT_KEY = "ISAC_V2"
 import kmeans
 import hdbscan_model
 import bernoulli
+import NFM
 
 
 MODELS = dict(
     kmeans=kmeans,
     hdbscan=hdbscan_model,
     bernoulli=bernoulli,
+    nfm = NFM
 )
 # prétraitement (acceptés dans Base(...), dans fit(...), et dans GRID / fixed de optimize)
 PREP_DEFAULTS = dict(representation="log", positivity_threshold=0.3, nan_strategy="zero",

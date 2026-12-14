@@ -56,4 +56,4 @@ def fit(Z, params, rs):
     n_par = k * d + k - 1
     extra = {"theta": theta, "pi": pi, "loglik": ll,
              "bic": -2 * ll + n_par * np.log(n), "aic": -2 * ll + 2 * n_par}
-    return resp.argmax(1), resp.max(1), extra, "euclidean"
+    return resp.argmax(1), resp.max(1), extra, "cosine"
