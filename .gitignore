@@ -8,6 +8,10 @@ __pycache__/
 *.pdf
 *.csv
 *.xlsx
+*.png
+*.html
+*.js
+*.json
 
 # Distribution / packaging
 .Python
